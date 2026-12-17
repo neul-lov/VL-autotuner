@@ -104,6 +104,31 @@ def test_edit_and_undo_endpoints(client, tmp_path):
     assert r.status_code == 400
 
 
+def test_edit_waits_for_tuning_only_briefly(client, monkeypatch):
+    """조교가 도는 동안 편집 요청은 잠깐만 기다리고 409로 돌려보낸다 (요청이 쌓여 서버가 멈추지 않게)."""
+    import server
+    folder = server.OUTPUT / "곡 바쁨"
+    folder.mkdir(parents=True)
+    (folder / "report.json").write_text(json.dumps({"notes": 0}))
+    monkeypatch.setattr(server, "EDIT_WAIT", 0.05)
+    assert server.work_lock.acquire(timeout=1)
+    try:
+        r = client.post(f"/api/results/{folder.name}/edit", data={"op": "lyric", "index": 0, "text": "あ"})
+        assert r.status_code == 409
+        assert client.post(f"/api/results/{folder.name}/undo").status_code == 409
+    finally:
+        server.work_lock.release()
+
+
+def test_job_status_copies_job_before_reading(client):
+    import server
+    server.jobs["j1"] = {"status": "running", "progress": 0.5, "_secret": 1}
+    try:
+        assert client.get("/api/jobs/j1").json() == {"status": "running", "progress": 0.5}
+    finally:
+        server.jobs.pop("j1", None)
+
+
 def test_render_endpoint_refreshes_teto_preview(client, monkeypatch):
     import time as _time
     import yaml

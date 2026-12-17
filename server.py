@@ -5,6 +5,7 @@
 비밀값을 X-TetoTune-Token 머리글로 보낸 요청만 받는다 (같은 Mac의 다른 사용자 · 다른 프로그램이 못 쓰게).
 """
 import hmac
+import contextlib
 import json
 import os
 import shutil
@@ -240,7 +241,8 @@ def job_status(job_id: str):
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(404)
-    return {k: v for k, v in job.items() if not k.startswith("_")}
+    snap = dict(job)  # 조교 스레드가 job을 고치는 중에 돌면 'dictionary changed size' 오류가 나서 먼저 복사
+    return {k: v for k, v in snap.items() if not k.startswith("_")}
 
 
 def _result_folder(name):
@@ -306,6 +308,20 @@ def _sync_external_edit(folder):
         work_lock.release()
 
 
+EDIT_WAIT = 20  # 초
+
+
+@contextlib.contextmanager
+def _edit_lock():
+    """편집은 조교가 끝날 때까지 무한정 기다리지 않는다 (기다리는 요청이 쌓이면 서버 전체가 멈춘다)."""
+    if not work_lock.acquire(timeout=EDIT_WAIT):
+        raise HTTPException(409, "조교가 끝난 뒤에 다시 고쳐 주세요")
+    try:
+        yield
+    finally:
+        work_lock.release()
+
+
 @app.post("/api/results/{name}/edit")
 def edit_result(name: str, op: str = Form(...), index: int = Form(...), text: str = Form(None), time: float = Form(None)):
     """음절 옮기기 · 늘여 부르기 · 나누기 · 합치기 · 가사 고치기 → 새 미리 보기."""
@@ -315,7 +331,7 @@ def edit_result(name: str, op: str = Form(...), index: int = Form(...), text: st
         kw["text"] = text or ""
     if op == "split" and time is not None:
         kw["time"] = time
-    with work_lock:
+    with _edit_lock():
         try:
             return edit.apply(folder, op, index, **kw)
         except edit.EditError as e:
@@ -325,7 +341,7 @@ def edit_result(name: str, op: str = Form(...), index: int = Form(...), text: st
 @app.post("/api/results/{name}/undo")
 def undo_result(name: str):
     folder = _result_folder(name)
-    with work_lock:
+    with _edit_lock():
         try:
             return edit.undo(folder)
         except edit.EditError as e:
